@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Generated print outputs
+labels/output/
+**/output/*.pdf
+**/output/*.tspl
+
+# Real / historical material data (keep local only)
+labels/label_*.xlsx
+labels/label_*.csv
+!labels/label.xlsx
+!labels/label.csv
+
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Env / secrets
+.env
+.env.*
+*.pem
+credentials.json

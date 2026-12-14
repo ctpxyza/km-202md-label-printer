@@ -1,0 +1,44 @@
+label:
+  feed_width_mm: 50
+  feed_height_mm: 80
+  margin_mm: 3.5
+
+style:
+  font_regular: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+  font_bold: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+  default_font_size: 9
+  line_spacing_mm: 4.5
+  kv_label_gap_mm: 1.5
+  min_font_size: 7
+
+barcode:
+  height_mm: 7
+  align: center
+  max_width_ratio: 1
+  show_text: true
+  text_font_size: 7
+
+tspl:
+  device: /dev/usb/lp2
+  dpi: 203
+  orientation: landscape
+  landscape_stack_top_mm: 47
+  print_speed: 2
+  print_density: 7
+  direction: 0
+  font_cn: TSS24.BF2
+  font_ascii: "4"
+  x_margin: 20
+  barcode_height_dots: 70
+  barcode_above_gap_mm: 5
+  barcode_bottom_margin: 18
+  barcode_side_margin: 0
+  barcode_text_gap: 18
+  barcode_text_row_gap_dots: 76
+  barcode_narrow: 2
+  barcode_wide: 7
+  barcode_human_readable: 0
+
+output:
+  pdf: output/label.pdf
+  tspl: output/label.tspl

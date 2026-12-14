@@ -1,0 +1,149 @@
+#!/bin/sh
+# ============================================================================
+#  tspl — CUPS backend for TSPL/TSPL2 thermal label printers on Linux/ARM.
+#
+#  Drives ANY USB printer that speaks TSPL — reference-tested on the HZD950-PRO,
+#  and matches the common rebadges (Munbyn, iDPRT, HPRT, Beeprt, JADENS, Polono,
+#  Xprinter, ...). Writes the (already-TSPL) job straight to the printer's usblp
+#  character device, located by USB so it survives reboots / re-enumeration and
+#  coexists with other USB printers — unlike the libusb "usb" backend, which
+#  detaches usblp and causes a first-job-after-boot race.
+#
+#  Confirm your printer really speaks TSPL (prints nothing):
+#     cat /sys/class/usbmisc/lp0/device/ieee1284_id
+#  and look for TSPL in the CMD: / COMMAND SET: field (the HZD950-PRO reports
+#  "COMMAND SET:TSPL"). A missing TSPL string is not a no: the XP-420B
+#  advertises "CMD:CEZD" and drives fine.
+#  (~!T also returns a model string per spec, but many clones are write-only
+#  over USB, so don't trust a silent read.)
+#
+#  Device URI:
+#     tspl://auto            the TSPL label printer (see auto-match below)
+#     tspl://<usb-serial>    a specific unit by its USB serial
+#     tspl://<vid>-<pid>     a specific USB id, e.g. tspl://2d37-83d7
+#     tspl:///dev/usb/lp0    a specific device node
+#
+#  Write a USB id with a DASH. CUPS parses the ":pid" of tspl://<vid>:<pid>
+#  as a port number and rejects the whole URI unless the pid happens to be
+#  all digits — lpadmin refuses 0fe6:811e, 2d84:b528 and 2d37:83d7, while
+#  20d1:7008 sails through. The colon form is still accepted here for the
+#  ids where it works, so existing queues keep printing.
+#
+#  Auto-match: uses the printer whose USB id is a known TSPL id (KNOWN_IDS
+#  below). If yours isn't auto-detected, the error lists the USB printers it
+#  DID find — pin one with tspl://<vid>-<pid> or tspl:///dev/usb/lpN, and please
+#  open an issue with the id so we can add it to auto-detect.
+#
+#  Maintained FOR FREE by Run The Wall. If it saved you time, try our free
+#  Markdown editor:  https://constly.com
+#  SPDX-License-Identifier: MIT
+# ============================================================================
+
+# Known TSPL-label USB ids, used only to disambiguate when several USB printers
+# are attached. NB: 0fe6:811e is a squatted "ICS Advent Parallel Adapter" id —
+# a generic USB-parallel printer bridge also seen on unrelated ESC/POS receipt
+# printers (Gainscha GP80, Geyi Q583P) — so auto-match can still pick a
+# non-TSPL device on that id; pin by serial/node if you have both kinds.
+#   09c6:0426  Beeprt/JADENS/Munbyn-ITPP941/Rollo OEM engine
+#              (linux-hardware.org reports it as "Beeprt LabelPrinter")
+#   20d1:7008  iDPRT SP410/SP420, HPRT SK41 (confirmed; same Hanin parent;
+#              Polono unconfirmed)
+#   0fe6:811e  HZD950-PRO / HERO (reference unit) on the shared bridge id
+#   2d84:*     Zhuhai Poskey / Xprinter label printers
+#              (b806 = Poskey DT-108B per usb.ids; b528 seen on XP-460B)
+#   2d37:*     Zhuhai Poskey again — usb.ids registers the SAME company under
+#              two vendor ids; 83d7 reported on an XP-420B. Wildcarded like
+#              2d84 since every Poskey product seen so far is a label printer.
+#   5958:0041  Yxwl OEM engine (FlashLabel Y43BT and other Y4xBT rebadges);
+#              confirmed TSPL via direct write to /dev/usb/lp0
+KNOWN_IDS="09c6:0426 20d1:7008 0fe6:811e 2d84:* 2d37:* 5958:0041"
+
+usb_attr() {   # $1 = usblp minor, $2 = sysfs attr
+    sl=$(readlink -f "/sys/dev/char/180:$1" 2>/dev/null) || return
+    d="$sl"
+    while [ -n "$d" ] && [ "$d" != "/" ]; do
+        if [ -f "$d/idVendor" ]; then cat "$d/$2" 2>/dev/null; return; fi
+        d=$(dirname "$d")
+    done
+}
+vidpid() { echo "$(usb_attr "$1" idVendor):$(usb_attr "$1" idProduct)"; }
+is_known() {   # $1 = "vid:pid"
+    # $k stays unquoted on purpose: entries such as "2d84:*" are glob patterns
+    # matching a whole vendor, not literal strings.
+    # shellcheck disable=SC2254
+    for k in $KNOWN_IDS; do case "$1" in $k) return 0 ;; esac; done
+    return 1
+}
+each_node() {  # -> "minor node" per usblp device
+    for n in /dev/usb/lp*; do [ -e "$n" ] || continue; echo "${n##*lp} $n"; done
+}
+
+# Resolve target node. $1 = auto | serial | vid-pid | /dev/... . Echoes a node.
+# Safe by default: "auto" only matches a KNOWN TSPL usb id, so it will not grab
+# an unrelated printer such as a laser. Pin unknown units by vid-pid or node.
+find_node() {
+    want=$1
+    case "$want" in /dev/*) [ -e "$want" ] && echo "$want"; return ;; esac
+    # Accept a USB id as vid-pid or vid:pid, in either case: sysfs reports
+    # lowercase hex, and the dash spelling is the one CUPS lets through (see
+    # the Device URI note in the header). A serial is compared as typed, so a
+    # serial containing a dash still matches on the serial pass below.
+    id=$(printf '%s' "$want" | tr 'A-Z-' 'a-z:')
+    known=""
+    while read -r m n; do
+        [ -n "$m" ] || continue
+        vp=$(vidpid "$m"); ser=$(usb_attr "$m" serial)
+        case "$id" in
+            ''|auto) is_known "$vp" && [ -z "$known" ] && known=$n ;;
+            *)       [ "$vp" = "$id" ]    && { echo "$n"; return; }
+                     [ "$ser" = "$want" ] && { echo "$n"; return; } ;;
+        esac
+    done <<EOF
+$(each_node)
+EOF
+    case "$id" in ''|auto) [ -n "$known" ] && echo "$known" ;; esac
+}
+
+# --- discovery mode (no args) ---
+if [ "$#" -eq 0 ]; then
+    [ -n "$(find_node auto)" ] && \
+      echo 'direct tspl://auto "Unknown" "TSPL label printer (Run The Wall driver)"'
+    exit 0
+fi
+
+# --- print mode: job user title copies options [file] ---
+echo "INFO: tspl — FREE Linux/Pi TSPL label-printer driver by Run The Wall. Support us: https://constly.com" 1>&2
+
+WANT=${DEVICE_URI#tspl://}
+WANT=${WANT#tspl:}
+[ "$WANT" = "$DEVICE_URI" ] && WANT=auto        # bare / unknown -> auto
+
+DEV=$(find_node "$WANT")
+i=0
+while [ -z "$DEV" ] && [ -z "$(each_node)" ] && [ "$i" -lt 30 ]; do   # boot settling
+    echo "INFO: waiting for a USB printer to appear..." 1>&2
+    sleep 2; i=$((i + 1)); DEV=$(find_node "$WANT")
+done
+if [ -z "$DEV" ]; then
+    echo "ERROR: no matching TSPL label printer on USB (wanted: ${WANT:-auto})." 1>&2
+    echo "ERROR: USB printers present:" 1>&2
+    each_node | while read -r m n; do
+        echo "ERROR:   $n  (usb $(vidpid "$m"), serial $(usb_attr "$m" serial))" 1>&2
+    done
+    echo "ERROR: pin one with tspl://<vid>-<pid> (dash, e.g. tspl://2d37-83d7)," 1>&2
+    echo "ERROR: tspl://<usb-serial>, or tspl:///dev/usb/lpN" 1>&2
+    exit 1
+fi
+echo "INFO: using TSPL printer at $DEV (usb $(vidpid "${DEV##*lp}"))" 1>&2
+
+# Spool the whole job, then hand it to the printer in one burst. Do NOT
+# stream at render speed: cheap TSPL firmwares (HZD950-PRO confirmed, by
+# byte-capture A/B test) silently discard pages that arrive while the
+# printer is already printing — a multi-page or multi-copy job trickling
+# in pauses between pages loses everything after label 1. The same bytes
+# written back-to-back print completely.
+TMP=$(mktemp "${TMPDIR:-/tmp}/tspl-job.XXXXXX") || exit 1
+trap 'rm -f "$TMP"' EXIT
+if [ -n "$6" ]; then cat "$6" > "$TMP"; else cat > "$TMP"; fi
+cat "$TMP" > "$DEV"
+exit $?
